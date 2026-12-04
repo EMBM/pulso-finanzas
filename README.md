@@ -7,6 +7,7 @@ Aplicación para controlar ingresos, gastos, presupuestos, gastos fijos y analí
 ## ✅ Funcionalidades
 
 - Dashboard financiero: salario, ingresos adicionales, gastos, saldo y objetivo de ahorro.
+- **Ciclos de nómina configurables**: salario recibido el 29 financia el mes siguiente, con vistas alternables de ciclo y mes calendario.
 - Registro de movimientos: crear, editar, buscar, filtrar y eliminar.
 - **Estados reales de gastos**: pendiente, vencido (calculado por fecha límite confirmada), pagado; botón para confirmar o deshacer pagos.
 - **Fechas de vencimiento y cuotas**: número de cuota actual/total cuando aplica, contador de días para un vencimiento validado.
@@ -24,6 +25,21 @@ Aplicación para controlar ingresos, gastos, presupuestos, gastos fijos y analí
 - Registro de cuentas, confirmación por correo, cierre de sesión y recuperación de contraseña.
 - **Sincronización en PostgreSQL con una fila por usuario y políticas RLS**.
 - Importación guiada de datos locales existentes cuando se crea la primera cuenta.
+
+## 🗓️ Ciclo de nómina: salario del 29 para vivir el mes siguiente
+
+La aplicación permite alternar en la barra superior entre **Ciclo de nómina** y **Mes calendario**, y guarda la vista preferida en el perfil privado. En **Configuración → Ingresos y ahorro** puedes ajustar **Día habitual en que recibes el salario** (por defecto 29).
+
+- **Ciclo de nómina / diciembre de 2026**: desde el **29 de noviembre hasta el 28 de diciembre**, ambos incluidos. El salario estimado del 29 de noviembre financia diciembre.
+- **Ciclo de nómina / enero de 2027**: desde el **29 de diciembre hasta el 28 de enero**.
+- **Mes calendario / diciembre de 2026**: desde el **1 hasta el 31 de diciembre**.
+- Los meses con menos días que el configurado se ajustan al **último día del mes** (febrero de 2027: día 28). El salario **no es un movimiento de ingreso confirmado**: es una referencia presupuestaria, que se cuenta una vez por periodo.
+- En la vista de nómina, los **gastos** se atribuyen por su **fecha presupuestada** para evitar que una factura de diciembre pagada a finales de noviembre desaparezca del presupuesto que financias con ese salario. El estado real de cada movimiento permanece **Pagado** o **Pendiente**, sin duplicar registros; el campo `paidAt` conserva la fecha de pago efectivo. En la vista de mes calendario, los gastos pagados se incluyen en el día real del pago, mientras los pendientes se agrupan por su fecha prevista.
+- Los ingresos adicionales efectivamente recibidos usan su fecha real. La prima prevista del 18 de diciembre se considera **proyección**, no dinero ya disponible.
+- Los gráficos diarios, semanas, categorías, saldo proyectado, movimientos e ingresos previstos siguen el modo de periodo seleccionado.
+- Los gastos fijos de cada mes se siguen programando en el mes al que corresponden; una planificación nunca constituye un pago confirmado.
+
+**Nota:** si tu empresa adelanta o retrasa la consignación por ser día inhábil, el calendario se basa en tu **día habitual**; no se modifica retroactivamente la fecha real de pagos, salarios o facturas. El sueldo presupuestado no pretende reproducir exactamente el saldo del banco ni todos los movimientos entre cuentas.
 
 ## 📅 Cómo registrar la prima y otros ingresos esperados
 
