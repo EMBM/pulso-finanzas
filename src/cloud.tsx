@@ -9,6 +9,9 @@ export type FinanceData = {
   transactions: { id: string; date: string; type: 'expense' | 'income'; category: string; amount: number; title: string; note: string; recurringId?: string }[];
   fixed: { id: string; name: string; category: string; amount: number; day: number; active: boolean; start: string }[];
   plannedIncomes?: { id: string; title: string; amount: number; date: string; note: string; actualTransactionId?: string }[];
+  payday?: number;
+  periodView?: 'calendar' | 'payroll';
+  reminderSettings?: { emailEnabled: boolean; daysBefore: number };
 };
 export type AccountInfo = {
   userId: string;
