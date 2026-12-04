@@ -67,3 +67,21 @@
 [data-theme=dark] .bill-status.pending{background:#43371e;color:#ffcf72}
 [data-theme=dark] .bill-status.overdue,[data-theme=dark] .overdue-alert{background:#492b32;color:#ffb8c3;border-color:#75414d}
 [data-theme=dark] .bill-status.paid{background:#214639;color:#9ae7c1}
+
+
+/* Calendario tradicional vs. ciclo que financia el salario del mes anterior. */
+.cycle-selector{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0 12px}
+.cycle-selector>.muted{font-size:12px;line-height:1.5}
+.cycle-detail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 10px}
+.cycle-detail>div{background:var(--surface);border:1px solid var(--border);border-radius:13px;padding:12px 15px;display:flex;flex-direction:column;gap:5px}
+.cycle-detail strong{font-size:11px;color:var(--muted)}
+.cycle-detail span{font-size:13px;font-weight:700;color:var(--text);line-height:1.5;word-break:break-word}
+.cycle-hint{color:var(--muted);font-size:12px;line-height:1.65;margin:0 0 20px}
+.cycle-hint strong{color:var(--text)}
+.settings-grid .field select{width:100%;min-width:0;color:var(--text);border:1px solid var(--border);border-radius:9px;background:var(--surface);padding:10px 12px}
+@media(max-width:700px){
+ .cycle-detail{grid-template-columns:1fr;gap:8px}
+ .cycle-selector{flex-direction:column;align-items:stretch}
+ .cycle-selector>.segmented{width:100%}
+ .cycle-selector>.segmented button{flex:1;min-width:0}
+}
