@@ -23,7 +23,7 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - name: Probar recordatorios sin enviar correos
-        run: node --test tests/reminders.test.mjs
+        run: node --test tests/*.test.mjs
       - run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
