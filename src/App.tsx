@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CloudAccount, hasCloudConfig, type AccountInfo } from './cloud';
 import { actualDate, daysToDue, dueDescription, isPaid, isPending, type PaymentStatus } from './payments';
+import { containsDate, daysInPeriod, getDatePeriod, paydayOfMonth, serviceMonthForDate, shiftMonth, type PeriodView } from './payCycle';
 import type { FormEvent } from 'react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell } from 'recharts';
 import { Wallet, LayoutDashboard, ReceiptText, ChartNoAxesCombined, Target, Repeat2, Settings, Plus, Trash2, Pencil, ChevronLeft, ChevronRight, Download, Upload, Sun, Moon, CalendarClock, CheckCircle2, Bell, Clock3 } from 'lucide-react';
@@ -18,9 +19,11 @@ type Data = {
  salary:number;goal:number;dark:boolean;categories:Category[];transactions:Transaction[];fixed:Fixed[];
  plannedIncomes?:PlannedIncome[];
  reminderSettings?:{emailEnabled:boolean;daysBefore:number};
+ payday?:number;
+ periodView?:PeriodView;
 };
 type Tab = 'dashboard'|'transactions'|'bills'|'planned'|'analytics'|'budgets'|'fixed'|'settings';
-const initial:Data = {salary:0,goal:0,dark:false,transactions:[],fixed:[],plannedIncomes:[],reminderSettings:{emailEnabled:false,daysBefore:3},categories:[
+const initial:Data = {salary:0,goal:0,dark:false,transactions:[],fixed:[],plannedIncomes:[],reminderSettings:{emailEnabled:false,daysBefore:3},payday:29,periodView:'payroll',categories:[
 {id:'hogar',name:'Hogar',color:'#8b82f6',budget:0},{id:'mercado',name:'Mercado',color:'#20ad9a',budget:0},
 {id:'comida',name:'Comida',color:'#f6a249',budget:0},{id:'transporte',name:'Transporte',color:'#6ca8f4',budget:0},
 {id:'ocio',name:'Ocio',color:'#ee7eae',budget:0},{id:'salud',name:'Salud y gimnasio',color:'#63c599',budget:0},
@@ -31,7 +34,7 @@ const monthNow=()=>today().slice(0,7);
 const money=(n:number)=>new Intl.NumberFormat('es-CO',{style:'currency',currency:'COP',maximumFractionDigits:0}).format(n);
 const n=(x:unknown)=>Math.max(0,Math.round(Number(x)||0));
 const id=()=>crypto.randomUUID();
-const moveMonth=(month:string,offset:number)=>{const [y,m]=month.split('-').map(Number);const d=new Date(y,m-1+offset,1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+const moveMonth=shiftMonth;
 const friendlyMonth=(m:string)=>new Intl.DateTimeFormat('es-CO',{month:'long',year:'numeric'}).format(new Date(m+'-01T12:00:00'));
 const load=():Data=>{try{const d=JSON.parse(localStorage.getItem(key)||'null');return d&&Array.isArray(d.transactions)&&Array.isArray(d.categories)&&Array.isArray(d.fixed)?d:initial}catch{return initial}};
 const tabs:{id:Tab;label:string;icon:typeof Wallet}[]=[
@@ -56,7 +59,7 @@ function FinanceDashboard({initialData,persistData,account}: {
  const [data,setData]=useState<Data>(()=>initialData??load());
  const initialized=useRef(false);
  const [tab,setTab]=useState<Tab>('dashboard');
- const [month,setMonth]=useState(monthNow());
+ const [month,setMonth]=useState(()=>initialData?.periodView==='payroll' ? serviceMonthForDate(today(),initialData?.payday??29) : monthNow());
  const [query,setQuery]=useState('');
  const [filter,setFilter]=useState<'all'|Kind>('all');
  const [edit,setEdit]=useState<string|null>(null);
@@ -90,8 +93,15 @@ function FinanceDashboard({initialData,persistData,account}: {
    else localStorage.setItem(key,JSON.stringify(data));
  },[data,persistData]);
  useEffect(()=>{document.documentElement.dataset.theme=data.dark?'dark':'light'},[data.dark]);
- const rows=useMemo(()=>data.transactions.filter(t=>t.date.startsWith(month)),[data.transactions,month]);
- const paidRows=useMemo(()=>data.transactions.filter(t=>isPaid(t)&&actualDate(t).startsWith(month)),[data.transactions,month]);
+ const periodView:PeriodView=data.periodView??'calendar';
+ const payday=Math.min(31,Math.max(1,Math.floor(data.payday??29)));
+ const activePeriod=useMemo(()=>getDatePeriod(month,periodView,payday),[month,periodView,payday]);
+ // A purchase paid early stays in the salary cycle it was budgeted for.
+ // The calendar view instead places it on its actual payment date.
+ const accountingDate=(t:Transaction)=>periodView==='payroll'&&t.type==='expense'
+   ?t.date:(isPaid(t)?actualDate(t):t.date);
+ const rows=data.transactions.filter(t=>containsDate(accountingDate(t),activePeriod));
+ const paidRows=rows.filter(t=>isPaid(t));
  const income=data.salary+paidRows.filter(t=>t.type==='income').reduce((s,t)=>s+t.amount,0);
  const spent=paidRows.filter(t=>t.type==='expense').reduce((s,t)=>s+t.amount,0);
  const pending=rows.filter(t=>t.type==='expense'&&isPending(t)).reduce((s,t)=>s+t.amount,0);
@@ -101,18 +111,26 @@ function FinanceDashboard({initialData,persistData,account}: {
  const pendingUpcoming=pendingAll.filter(t=>t.dueDateConfirmed===true&&daysToDue(t.date,today())>=0&&daysToDue(t.date,today())<=7);
  const balance=income-spent;
  const balanceAfterBills=balance-pending;
- const forecastMonth=(data.plannedIncomes??[]).filter(p=>p.date.slice(0,7)===month).sort((a,b)=>a.date.localeCompare(b.date));
+ const forecastMonth=(data.plannedIncomes??[]).filter(p=>containsDate(p.date,activePeriod)).sort((a,b)=>a.date.localeCompare(b.date));
  const receivedForecast=(p:PlannedIncome)=>Boolean(p.actualTransactionId&&data.transactions.some(t=>t.id===p.actualTransactionId));
  const pendingForecast=forecastMonth.filter(p=>!receivedForecast(p));
  const pendingForecastSum=pendingForecast.reduce((sum,p)=>sum+p.amount,0);
  const grouped=data.categories.map(c=>({...c,spent:paidRows.filter(t=>t.type==='expense'&&t.category===c.id).reduce((a,t)=>a+t.amount,0)}));
  const groupedSpent=grouped.filter(g=>g.spent>0);
- const byDate=Array.from({length:new Date(+month.slice(0,4),+month.slice(5),0).getDate()},(_,i)=>{const d=month+'-'+String(i+1).padStart(2,'0');return {day:String(i+1),value:paidRows.filter(t=>t.type==='expense'&&actualDate(t)===d).reduce((s,t)=>s+t.amount,0)}});
- const weekly=Array.from({length:5},(_,i)=>({day:'S'+(i+1),value:byDate.slice(i*7,i*7+7).reduce((s,r)=>s+r.value,0)}));
- const yearly=Array.from({length:12},(_,i)=>{const mo=moveMonth(month,i-11);return {day:mo.slice(2),value:data.transactions.filter(t=>t.type==='expense'&&isPaid(t)&&actualDate(t).startsWith(mo)).reduce((s,t)=>s+t.amount,0)}});
+ const byDate=daysInPeriod(activePeriod).map(date=>({
+   day:date.slice(5),value:paidRows.filter(t=>t.type==='expense'&&accountingDate(t)===date).reduce((s,t)=>s+t.amount,0)
+ }));
+ const weekly=Array.from({length:Math.ceil(byDate.length/7)},(_,i)=>({
+   day:'S'+(i+1),value:byDate.slice(i*7,i*7+7).reduce((s,r)=>s+r.value,0)
+ }));
+ const yearly=Array.from({length:12},(_,i)=>{
+   const mo=moveMonth(month,i-11);
+   const range=getDatePeriod(mo,periodView,payday);
+   return {day:mo.slice(2),value:data.transactions.filter(t=>t.type==='expense'&&isPaid(t)&&containsDate(accountingDate(t),range)).reduce((s,t)=>s+t.amount,0)};
+ });
  const [period,setPeriod]=useState<'daily'|'weekly'|'monthly'>('daily');
  const chartData=period==='daily'?byDate:period==='weekly'?weekly:yearly;
- const txFiltered=rows.filter(t=>(filter==='all'||t.type===filter)&&(t.title+' '+t.note).toLowerCase().includes(query.toLowerCase())).sort((a,b)=>b.date.localeCompare(a.date));
+ const txFiltered=rows.filter(t=>(filter==='all'||t.type===filter)&&(t.title+' '+t.note).toLowerCase().includes(query.toLowerCase())).sort((a,b)=>accountingDate(b).localeCompare(accountingDate(a)));
  const categoryName=(c:string)=>data.categories.find(x=>x.id===c)?.name||'Otros';
  const startTx=(t?:Transaction)=>{
   setEdit(t?.id||null);setKind(t?.type||'expense');setTitle(t?.title||'');setAmount(t?String(t.amount):'');
@@ -210,21 +228,49 @@ function FinanceDashboard({initialData,persistData,account}: {
     <button className="ghost small" onClick={()=>void account.onLogout()}>Cerrar sesión</button>
    </div>
  </div>:<div className="local-alert" role="status"><strong>Modo local — sin inicio de sesión.</strong> Tus datos solo están en este navegador y no están protegidos por una cuenta. Para activar acceso privado y sincronización, configura Supabase según el README.</div>}
- <section className="monthbar"><button aria-label="Mes anterior" className="icon-button" onClick={()=>setMonth(moveMonth(month,-1))}><ChevronLeft/></button><strong>{friendlyMonth(month)}</strong><button aria-label="Mes siguiente" className="icon-button" onClick={()=>setMonth(moveMonth(month,1))}><ChevronRight/></button><button className="ghost" onClick={()=>setMonth(monthNow())}>Este mes</button></section>
+ <section className="cycle-selector" aria-label="Tipo de periodo">
+  <div className="segmented">
+   <button className={periodView==='payroll'?'selected':''} onClick={()=>{
+     setData(d=>({...d,periodView:'payroll'}));
+     setMonth(serviceMonthForDate(today(),payday));
+   }}>Ciclo de nómina</button>
+   <button className={periodView==='calendar'?'selected':''} onClick={()=>{
+     setData(d=>({...d,periodView:'calendar'}));setMonth(monthNow());
+   }}>Mes calendario</button>
+  </div>
+  <span className="muted">{periodView==='payroll'?'Tu salario del mes anterior financia este periodo.':'Gastos organizados por fecha del calendario.'}</span>
+ </section>
+ <section className="monthbar">
+  <button aria-label="Periodo anterior" className="icon-button" onClick={()=>setMonth(moveMonth(month,-1))}><ChevronLeft/></button>
+  <strong>{friendlyMonth(month)}</strong>
+  <button aria-label="Periodo siguiente" className="icon-button" onClick={()=>setMonth(moveMonth(month,1))}><ChevronRight/></button>
+  <button className="ghost" onClick={()=>setMonth(periodView==='payroll'?serviceMonthForDate(today(),payday):monthNow())}>{periodView==='payroll'?'Este ciclo':'Este mes'}</button>
+ </section>
+ <section className="cycle-detail" aria-live="polite">
+  <div>
+   <strong>{periodView==='payroll'?'Presupuesto del salario':'Vista mensual'}</strong>
+   <span>{activePeriod.start} al {activePeriod.endInclusive}</span>
+  </div>
+  <div>
+   <strong>{periodView==='payroll'?'Salario que financia el ciclo':'Salario estimado mensual'}</strong>
+   <span>{periodView==='payroll'?paydayOfMonth(moveMonth(month,-1),payday):friendlyMonth(month)} · {money(data.salary)}</span>
+  </div>
+ </section>
+ {periodView==='payroll'&&<p className="cycle-hint">Los pagos ya efectuados aparecen solo como <strong>pagados</strong>, aunque se hicieran antes del día 29; se asignan al ciclo por su fecha presupuestada. El salario es una estimación, no un ingreso confirmado.</p>}
  {tab==='dashboard'&&<><div className="stats">
   <Stat title="Ingresos estimados" value={income} desc="Salario estimado + ingresos recibidos"/>
   <Stat title="Gastos pagados" value={spent} desc="Solo pagos confirmados"/>
-  <Stat title="Pendiente del mes" value={pending} desc={outstandingCount+' obligaciones sin pagar'}/>
+  <Stat title={periodView==='payroll'?'Pendiente del ciclo':'Pendiente del mes'} value={pending} desc={outstandingCount+' obligaciones sin pagar'}/>
   <Stat title="Saldo tras pendientes" value={balanceAfterBills} desc={'Antes de pagar: '+money(balance)}/>
  </div>
  {pendingOverdue.length>0&&<div className="overdue-alert"><strong>⚠ {pendingOverdue.length} obligaciones vencidas aún pendientes</strong><button className="ghost small" onClick={()=>setTab('bills')}>Ver vencimientos</button></div>}
  <div className="forecast-teaser">
-  <div><span className="muted">Ingresos previstos pendientes este mes</span><strong>{money(pendingForecastSum)}</strong><small className="muted">No incluidos en el saldo · Saldo potencial tras pendientes: {money(balanceAfterBills+pendingForecastSum)}</small></div>
+  <div><span className="muted">Ingresos previstos pendientes en este periodo</span><strong>{money(pendingForecastSum)}</strong><small className="muted">No incluidos en el saldo · Saldo potencial tras pendientes: {money(balanceAfterBills+pendingForecastSum)}</small></div>
   <button className="ghost" onClick={()=>setTab('planned')}>Administrar previsiones</button>
  </div>
  <div className="columns"><div className="card"><div className="card-head"><h2>Tendencia de gastos</h2><button className="link" onClick={()=>setTab('analytics')}>Ver analítica</button></div><Chart data={byDate}/></div><div className="card"><h2>Distribución por categoría</h2><Donut data={groupedSpent}/></div></div><div className="card"><div className="card-head"><h2>Últimos movimientos</h2><button className="link" onClick={()=>setTab('transactions')}>Ver todos</button></div><Transactions rows={txFiltered.slice(0,6)} categoryName={categoryName} startTx={startTx} removeTx={removeTx} markPaid={markPaid} markPending={markPending}/></div></>}
  {tab==='planned'&&<div className="card">
-  <div className="card-head wrap"><div><h2>Ingresos previstos de {friendlyMonth(month)}</h2><p className="muted">Registra primas, bonificaciones y pagos que todavía no has recibido.</p></div>
+  <div className="card-head wrap"><div><h2>Ingresos previstos para {friendlyMonth(month)}</h2><p className="muted">Registra primas, bonificaciones y pagos que todavía no has recibido.</p></div>
    <button className="primary" onClick={()=>startForecast()}><Plus size={16}/> Añadir previsión</button>
   </div>
   <div className="forecast-summary">
@@ -257,14 +303,31 @@ function FinanceDashboard({initialData,persistData,account}: {
  <Transactions rows={pendingAll} categoryName={categoryName} startTx={startTx} removeTx={removeTx} markPaid={markPaid} markPending={markPending}/>}
  <p className="muted">La fecha indica el vencimiento o fecha prevista. El número de cuota es informativo; registrar un pago no crea cuotas nuevas automáticamente.</p>
  </div>}
- {tab==='transactions'&&<div className="card"><div className="card-head wrap"><h2>Movimientos del mes</h2><div className="filters"><input placeholder="Buscar movimientos..." aria-label="Buscar" value={query} onChange={e=>setQuery(e.target.value)}/><select value={filter} aria-label="Filtrar tipo" onChange={e=>setFilter(e.target.value as 'all'|Kind)}><option value="all">Todos</option><option value="expense">Gastos</option><option value="income">Ingresos</option></select><button className="ghost" onClick={csv}><Download size={16}/> CSV</button></div></div><Transactions rows={txFiltered} categoryName={categoryName} startTx={startTx} removeTx={removeTx} markPaid={markPaid} markPending={markPending}/></div>}
+ {tab==='transactions'&&<div className="card"><div className="card-head wrap"><h2>Movimientos del {periodView==='payroll'?'ciclo':'mes'}</h2><div className="filters"><input placeholder="Buscar movimientos..." aria-label="Buscar" value={query} onChange={e=>setQuery(e.target.value)}/><select value={filter} aria-label="Filtrar tipo" onChange={e=>setFilter(e.target.value as 'all'|Kind)}><option value="all">Todos</option><option value="expense">Gastos</option><option value="income">Ingresos</option></select><button className="ghost" onClick={csv}><Download size={16}/> CSV</button></div></div><Transactions rows={txFiltered} categoryName={categoryName} startTx={startTx} removeTx={removeTx} markPaid={markPaid} markPending={markPending}/></div>}
  {tab==='analytics'&&<><div className="stats"><Stat title="Ingresos estimados" value={income} desc="Salario + ingresos recibidos"/><Stat title="Gastos pagados" value={spent} desc="Solo confirmados"/><Stat title="Pendiente" value={pending} desc="Todavía no descontado"/><Stat title="Balance proyectado" value={balanceAfterBills} desc="Después de obligaciones"/></div><div className="columns"><div className="card"><div className="card-head wrap"><h2>Evolución de tus gastos</h2><div className="segmented">{([['daily','Días'],['weekly','Semanas'],['monthly','Meses']] as const).map(([p,label])=><button key={p} className={period===p?'selected':''} onClick={()=>setPeriod(p)}>{label}</button>)}</div></div><Chart data={chartData}/></div><div className="card"><h2>Por categoría</h2><Donut data={groupedSpent}/></div></div><div className="card"><h2>Detalle de categorías</h2>{grouped.map(g=><div className="budget-row" key={g.id}><div className="budget-top"><strong><i className="dot" style={{background:g.color}}/>{g.name}</strong><span>{money(g.spent)}</span></div><div className="track"><div style={{width:spent?Math.min(100,g.spent/spent*100)+'%':'0%',background:g.color}}/></div></div>)}</div></>}
  {tab==='budgets'&&<div className="card"><div className="card-head"><h2>Presupuestos personalizados</h2><span className="muted">Edita el límite mensual de cada categoría</span></div>{grouped.map(g=><div className="budget-row" key={g.id}><div className="budget-top"><strong><i className="dot" style={{background:g.color}}/>{g.name}</strong><span>{money(g.spent)} / {money(g.budget)}</span></div><div className="budget-bottom"><div className="track"><div style={{width:g.budget?Math.min(100,g.spent/g.budget*100)+'%':'0%',background:g.budget>0&&g.spent>g.budget?'#e76b82':g.color}}/></div><label>Límite COP <input type="number" min="0" value={g.budget} onChange={e=>setData(d=>({...d,categories:d.categories.map(c=>c.id===g.id?{...c,budget:n(e.target.value)}:c)}))}/></label></div>{g.budget>0&&g.spent>g.budget&&<small className="danger">Presupuesto superado en {money(g.spent-g.budget)}</small>}</div>)}<button className="ghost" onClick={()=>{const name=prompt('Nombre de la nueva categoría');if(name?.trim())setData(d=>({...d,categories:[...d.categories,{id:id(),name:name.trim().slice(0,40),color:'#8b82f6',budget:0}]}))}}><Plus size={16}/> Nueva categoría</button></div>}
  {tab==='fixed'&&<div className="card"><div className="card-head"><div><h2>Gastos fijos mensuales</h2><p className="muted">Registra pagos sin duplicarlos</p></div><button className="primary" onClick={()=>startFixed()}><Plus size={16}/> Crear gasto fijo</button></div>{data.fixed.length===0?<p className="empty">Aún no tienes gastos recurrentes. Agrega arriendo, servicios, gimnasio u otros.</p>:<div className="list">{data.fixed.map(f=>{const linked=data.transactions.find(t=>t.recurringId===f.id&&t.date.startsWith(month));
  const paid=Boolean(linked&&isPaid(linked));
  const planned=Boolean(linked&&isPending(linked));
  return <div className="transaction" key={f.id}><div className="avatar">🔁</div><div className="transaction-info"><strong>{f.name}</strong><small>{categoryName(f.category)} · Día {f.day} · {f.active?'Activo':'Pausado'}</small></div><strong>{money(f.amount)}</strong><div className="row-buttons"><button className="ghost small" disabled={!f.active||Boolean(linked)||f.start>month} onClick={()=>markFixed(f)}>{paid?'Pagado':planned?'Programado':'Programar pendiente'}</button><button className="icon-button" title="Editar" onClick={()=>startFixed(f)}><Pencil size={15}/></button><button className="icon-button" title="Pausar o activar" onClick={()=>setData(d=>({...d,fixed:d.fixed.map(x=>x.id===f.id?{...x,active:!x.active}:x)}))}>{f.active?'⏸':'▶'}</button><button className="icon-button" title="Eliminar" onClick={()=>{if(confirm('¿Eliminar el gasto fijo?'))setData(d=>({...d,fixed:d.fixed.filter(x=>x.id!==f.id)}))}}><Trash2 size={15}/></button></div></div>})}</div>}</div>}
- {tab==='settings'&&<div className="columns settings-grid"><div className="card"><h2>Ingresos y ahorro</h2><label className="field">Salario mensual (COP)<input type="number" min="0" value={data.salary} onChange={e=>setData(d=>({...d,salary:n(e.target.value)}))}/></label><label className="field">Meta de ahorro mensual (COP)<input type="number" min="0" value={data.goal} onChange={e=>setData(d=>({...d,goal:n(e.target.value)}))}/></label><p className="muted">Tu salario se usa como ingreso estimado cada mes. Los ingresos adicionales se registran como movimientos.</p></div><div className="card"><h2>Respaldo y privacidad</h2><p className="muted">{account?'Tus datos se sincronizan con tu cuenta de Supabase cuando se guardan los cambios. Conserva respaldos periódicos.':'Tus datos solo se guardan en este navegador; exporta respaldos regularmente.'}</p><div className="stack"><button className="ghost" onClick={()=>download('pulso-respaldo.json',JSON.stringify(data,null,2),'application/json')}><Download size={17}/> Exportar JSON</button><button className="ghost" onClick={csv}><Download size={17}/> Exportar CSV</button><label className="ghost upload"><Upload size={17}/> Importar JSON<input type="file" accept=".json,application/json" onChange={e=>{void importJSON(e.target.files?.[0]);e.target.value=''}}/></label></div></div><div className="card"><h2><Bell size={18}/> Recordatorios de pagos</h2>
+ {tab==='settings'&&<div className="columns settings-grid"><div className="card"><h2>Ingresos y ahorro</h2><label className="field">Salario mensual (COP)<input type="number" min="0" value={data.salary} onChange={e=>setData(d=>({...d,salary:n(e.target.value)}))}/></label><label className="field">Día habitual en que recibes el salario
+  <input type="number" min="1" max="31" value={data.payday??29} onChange={e=>{
+   const day=Math.min(31,Math.max(1,n(e.target.value)||1));
+   setData(d=>({...d,payday:day}));
+   if(periodView==='payroll')setMonth(serviceMonthForDate(today(),day));
+  }}/>
+ </label>
+ <p className="muted">Ejemplo: con pago el 29, el salario del 29 de noviembre financia del 29 de noviembre al 28 de diciembre. Si un mes tiene menos días, se usa su último día.</p>
+ <label className="field">Vista inicial del presupuesto
+  <select value={periodView} onChange={e=>{
+   const next=e.target.value as PeriodView;
+   setData(d=>({...d,periodView:next}));
+   setMonth(next==='payroll'?serviceMonthForDate(today(),payday):monthNow());
+  }}>
+   <option value="payroll">Ciclo de nómina</option><option value="calendar">Mes calendario</option>
+  </select>
+ </label>
+ <label className="field">Meta de ahorro mensual (COP)<input type="number" min="0" value={data.goal} onChange={e=>setData(d=>({...d,goal:n(e.target.value)}))}/></label><p className="muted">Tu salario se muestra como ingreso estimado de un periodo, no como pago confirmado. En ciclo de nómina, el salario del mes anterior financia el mes siguiente.</p></div><div className="card"><h2>Respaldo y privacidad</h2><p className="muted">{account?'Tus datos se sincronizan con tu cuenta de Supabase cuando se guardan los cambios. Conserva respaldos periódicos.':'Tus datos solo se guardan en este navegador; exporta respaldos regularmente.'}</p><div className="stack"><button className="ghost" onClick={()=>download('pulso-respaldo.json',JSON.stringify(data,null,2),'application/json')}><Download size={17}/> Exportar JSON</button><button className="ghost" onClick={csv}><Download size={17}/> Exportar CSV</button><label className="ghost upload"><Upload size={17}/> Importar JSON<input type="file" accept=".json,application/json" onChange={e=>{void importJSON(e.target.files?.[0]);e.target.value=''}}/></label></div></div><div className="card"><h2><Bell size={18}/> Recordatorios de pagos</h2>
   <p className="muted">Puedes recibir avisos por correo de pagos pendientes próximos a vencer y vencidos. Requiere configurar el servicio de envío en Supabase; activar esta opción no garantiza correos hasta completar esa integración.</p>
   <label className="toggle"><input type="checkbox" checked={data.reminderSettings?.emailEnabled??false} onChange={e=>setData(d=>({...d,reminderSettings:{daysBefore:d.reminderSettings?.daysBefore??3,emailEnabled:e.target.checked}}))}/> Quiero recibir avisos en el correo de mi cuenta</label>
   <label className="field">Avisar con cuántos días de anticipación
